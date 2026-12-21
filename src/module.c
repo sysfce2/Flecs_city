@@ -48,6 +48,8 @@ static ecs_entity_t CityBuilding;
 static ecs_entity_t CityModernBuilding;
 static ecs_entity_t CityCar;
 
+static ecs_entity_t CarsRoot;
+
 /* Internal types */
 typedef struct {
     const City *city;
@@ -124,11 +126,11 @@ ecs_entity_t plant_prop(ecs_world_t *world, CityBlock *block, float x, float y) 
     }
 
     if (x < 0) {
-        ecs_set(world, result, EcsRotation3, {0, M_PI / 2.0, 0});
+        ecs_set(world, result, EcsRotation3, {0, GLM_PI / 2.0, 0});
     } else if (x > 0) {
-        ecs_set(world, result, EcsRotation3, {0, -M_PI / 2.0, 0});
+        ecs_set(world, result, EcsRotation3, {0, -GLM_PI / 2.0, 0});
     } else if (y > 0) {
-        ecs_set(world, result, EcsRotation3, {0, M_PI, 0});
+        ecs_set(world, result, EcsRotation3, {0, GLM_PI, 0});
     }
 
     return result;
@@ -484,11 +486,9 @@ void plant_city_block(
 
 /* Generate city */
 void SetCity(ecs_iter_t *it) {
-    City *cities = ecs_field(it, City, 1);
+    City *cities = ecs_field(it, City, 0);
 
     ecs_world_t *world = it->world;
-
-    srand(0);
 
     for (int i = 0; i < it->count; i ++) {
         ecs_entity_t e = it->entities[i];
@@ -547,7 +547,9 @@ void SetCity(ecs_iter_t *it) {
         float city_width = blocks_x * width;
         float city_height = blocks_y * height;
         float left = -(city_width / 2.0f);
+        float right = (city_width / 2.0f);
         float top = -(city_height / 2.0f);
+        float bottom = (city_height / 2.0f);
 
         CityBound bound = {
             .width =   city_width,
@@ -559,7 +561,8 @@ void SetCity(ecs_iter_t *it) {
         };
 
         ecs_entity_t streets = ecs_entity(world, {
-            .add = { ecs_childof(e), ecs_isa(CityStreet) }
+            .parent = e,
+            .add = ecs_ids(ecs_isa(CityStreet))
         });
 
         ecs_set(world, streets, EcsPosition3, {0, -(STREETS_HEIGHT / 2.0), 0});
@@ -580,16 +583,68 @@ void SetCity(ecs_iter_t *it) {
                 float lane_width = road_width / 2.0;
                 float lane_center = block_left + lane_width / 2.0;
 
+                // float lheight = randf(120); // flying cars
+                float lheight = 0;
+
                 ecs_entity_t emit_1 = ecs_new_w_pair(world, EcsChildOf, e);
                 ecs_set(world, emit_1, EcsPosition3, {
-                    lane_center, 0, top
+                    lane_center, lheight, top
                 });
                 ecs_set(world, emit_1, CityTrafficEmitter, {
                     .initial_velocity = {0, 0.0, traffic_speed},
                     .initial_rotation = {0},
                     .bound = bound,
                     .frequency = city->traffic.frequency,
-                    .elapsed = 0
+                    .elapsed = city->traffic.frequency * randf(1.0)
+                });
+
+                lane_center -= lane_width;
+
+                ecs_entity_t emit_2 = ecs_new_w_pair(world, EcsChildOf, e);
+                ecs_set(world, emit_2, EcsPosition3, {
+                    lane_center, lheight, bottom
+                });
+                ecs_set(world, emit_2, CityTrafficEmitter, {
+                    .initial_velocity = {0, 0.0, -traffic_speed},
+                    .initial_rotation = {0, GLM_PI},
+                    .bound = bound,
+                    .frequency = city->traffic.frequency,
+                    .elapsed = city->traffic.frequency * randf(1.0)
+                });
+            }
+
+            for (int y = 0; y < blocks_y; y ++) {
+                float block_left = top + height * y;
+                float lane_width = road_width / 2.0;
+                float lane_center = block_left + lane_width / 2.0;
+
+                // float lheight = randf(120); // flying cars
+                float lheight = 0;
+
+                ecs_entity_t emit_1 = ecs_new_w_pair(world, EcsChildOf, e);
+                ecs_set(world, emit_1, EcsPosition3, {
+                    left, lheight, lane_center
+                });
+                ecs_set(world, emit_1, CityTrafficEmitter, {
+                    .initial_velocity = {traffic_speed, 0.0, 0.0},
+                    .initial_rotation = {0, GLM_PI / 2.0},
+                    .bound = bound,
+                    .frequency = city->traffic.frequency,
+                    .elapsed = city->traffic.frequency * randf(1.0)
+                });
+
+                lane_center -= lane_width;
+
+                ecs_entity_t emit_2 = ecs_new_w_pair(world, EcsChildOf, e);
+                ecs_set(world, emit_2, EcsPosition3, {
+                    right, lheight, lane_center
+                });
+                ecs_set(world, emit_2, CityTrafficEmitter, {
+                    .initial_velocity = {-traffic_speed, 0.0, 0},
+                    .initial_rotation = {0, -GLM_PI / 2.0},
+                    .bound = bound,
+                    .frequency = city->traffic.frequency,
+                    .elapsed = city->traffic.frequency * randf(1.0)
                 });
             }
         }
@@ -598,8 +653,9 @@ void SetCity(ecs_iter_t *it) {
 
 static
 void GenerateTraffic(ecs_iter_t *it) {
-    EcsPosition3 *p = ecs_field(it, EcsPosition3, 1);
-    CityTrafficEmitter *emit = ecs_field(it, CityTrafficEmitter, 2);
+    EcsPosition3 *p = ecs_field(it, EcsPosition3, 0);
+    CityTrafficEmitter *emit = ecs_field(it, CityTrafficEmitter, 1);
+    City *city = ecs_field(it, City, 2);
 
     ecs_world_t *world = it->world;
 
@@ -607,12 +663,15 @@ void GenerateTraffic(ecs_iter_t *it) {
         emit[i].elapsed += it->delta_time;
 
         if (emit[i].elapsed > (1.0f / emit[i].frequency)) {
-            ecs_entity_t e = ecs_new_id(world);
-            ecs_set_ptr(world, e, EcsVelocity3, &emit[i].initial_velocity);
-            ecs_set_ptr(world, e, EcsRotation3, &emit[i].initial_rotation);
-            ecs_set_ptr(world, e, CityBound, &emit[i].bound);
-            ecs_set_ptr(world, e, EcsPosition3, &p[i]);
-            ecs_add_pair(world, e, EcsIsA, CityCar);
+            if (randf(1.0) > (1.0 - city->traffic.chance)) {
+                ecs_entity_t e = ecs_new_w_pair(
+                    world, EcsChildOf, CarsRoot);
+                ecs_set_ptr(world, e, EcsVelocity3, &emit[i].initial_velocity);
+                ecs_set_ptr(world, e, EcsRotation3, &emit[i].initial_rotation);
+                ecs_set_ptr(world, e, CityBound, &emit[i].bound);
+                ecs_set_ptr(world, e, EcsPosition3, &p[i]);
+                ecs_add_pair(world, e, EcsIsA, CityCar);
+            }
             emit[i].elapsed = 0;
         }
     }
@@ -620,8 +679,8 @@ void GenerateTraffic(ecs_iter_t *it) {
 
 static
 void ExpireTraffic(ecs_iter_t *it) {
-    EcsPosition3 *p = ecs_field(it, EcsPosition3, 1);
-    CityBound *b = ecs_field(it, CityBound, 2);
+    EcsPosition3 *p = ecs_field(it, EcsPosition3, 0);
+    CityBound *b = ecs_field(it, CityBound, 1);
 
     ecs_world_t *world = it->world;
 
@@ -671,29 +730,34 @@ void FlecsCityImport(
 
     ECS_SYSTEM(world, GenerateTraffic, EcsOnUpdate, 
         [in]    flecs.components.transform.Position3,
-        [inout] CityTrafficEmitter);
+        [inout] CityTrafficEmitter,
+        [in]    City(up));
 
     ECS_SYSTEM(world, ExpireTraffic, EcsOnUpdate, 
         [in]    flecs.components.transform.Position3,
         [in]    CityBound);
 
     /* Load module assets */
-    if (ecs_plecs_from_file(world, "etc/assets/city.flecs") == 0) {
-        CityStreet = ecs_lookup_fullpath(world, "Street");
-        CityPavement = ecs_lookup_fullpath(world, "Pavement");
-        CityAc = ecs_lookup_fullpath(world, "Ac");
-        CityTree = ecs_lookup_fullpath(world, "Tree");
-        CitySidewalkTree = ecs_lookup_fullpath(world, "SidewalkTree");
-        CityBin = ecs_lookup_fullpath(world, "Bin");
-        CityHydrant = ecs_lookup_fullpath(world, "Hydrant");
-        CityBench = ecs_lookup_fullpath(world, "Bench");
-        CityLantern = ecs_lookup_fullpath(world, "Lantern");
-        CityPark = ecs_lookup_fullpath(world, "Park");
-        CityPlaza = ecs_lookup_fullpath(world, "Plaza");
-        CityBuilding = ecs_lookup_fullpath(world, "Building");
-        CityModernBuilding = ecs_lookup_fullpath(world, "ModernBuilding");
-        CityCar = ecs_lookup_fullpath(world, "Car");
+    if (ecs_script_run_file(world, "etc/assets/city.flecs") == 0) {
+        CityStreet = ecs_lookup(world, "Street");
+        CityPavement = ecs_lookup(world, "Pavement");
+        CityAc = ecs_lookup(world, "Ac");
+        CityTree = ecs_lookup(world, "Tree");
+        CitySidewalkTree = ecs_lookup(world, "SidewalkTree");
+        CityBin = ecs_lookup(world, "Bin");
+        CityHydrant = ecs_lookup(world, "Hydrant");
+        CityBench = ecs_lookup(world, "Bench");
+        CityLantern = ecs_lookup(world, "Lantern");
+        CityPark = ecs_lookup(world, "Park");
+        CityPlaza = ecs_lookup(world, "Plaza");
+        CityBuilding = ecs_lookup(world, "Building");
+        CityModernBuilding = ecs_lookup(world, "ModernBuilding");
+        CityCar = ecs_lookup(world, "Car");
     } else {
         ecs_err("failed to load city assets");
     }
+
+    CarsRoot = ecs_entity(world, {
+        .name = "#0.cars"
+    });
 }

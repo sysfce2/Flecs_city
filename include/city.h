@@ -43,6 +43,7 @@ ECS_STRUCT(CityProps, {
 ECS_STRUCT(CityTraffic, {
     float frequency;
     float speed;
+    float chance;
 });
 
 ECS_STRUCT(City, {
@@ -60,6 +61,8 @@ ECS_STRUCT(City, {
     CityParks parks;
     CityProps props;
     CityTraffic traffic;
+
+    ecs_entity_t cars_scope;
 });
 
 void FlecsCityImport(

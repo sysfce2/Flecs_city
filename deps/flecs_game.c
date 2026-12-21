@@ -8,7 +8,16 @@ ECS_DECLARE(EcsCameraController);
 
 void FlecsGameCameraControllerImport(ecs_world_t *world);
 void FlecsGameLightControllerImport(ecs_world_t *world);
-void FlecsGameWorldCellsImport(ecs_world_t *world);
+
+ECS_CTOR(EcsParticleEmitter, ptr, {
+    ptr->particle = 0;
+    ptr->spawn_interval = 1.0;
+    ptr->lifespan = 1000.0;
+    ptr->size_decay = 1.0;
+    ptr->color_decay = 1.0;
+    ptr->velocity_decay = 1.0;
+    ptr->t = 0;
+})
 
 static
 float randf(float max) {
@@ -49,16 +58,19 @@ ecs_entity_t get_prefab(
      * use assemblies directly vs. having to create a dummy prefab */
     ecs_entity_t result = prefab;
     if (ecs_has(world, prefab, EcsScript) && ecs_has(world, prefab, EcsComponent)) {
-        result = ecs_new(world, 0);
+        result = ecs_new(world);
+        ecs_add_pair(world, result, EcsChildOf, parent);
         ecs_add_id(world, result, EcsPrefab);
         ecs_add_id(world, result, prefab);
     }
+
     return result;
 }
 
 static
 ecs_entity_t generate_tile(
     ecs_world_t *world,
+    ecs_entity_t parent,
     const EcsGrid *grid,
     float xc,
     float yc,
@@ -88,8 +100,9 @@ ecs_entity_t generate_tile(
             }
         }
     }
-
-    ecs_entity_t inst = ecs_new_w_pair(world, EcsIsA, slot);
+    
+    ecs_entity_t inst = ecs_new_w_pair(world, EcsChildOf, parent);
+    ecs_add_pair(world, inst, EcsIsA, slot);
     ecs_set(world, inst, EcsPosition3, {xc, yc, zc});
     return inst;
 }
@@ -126,8 +139,6 @@ void generate_grid(
     params.y_var = grid->y.variation;
     params.z_var = grid->z.variation;
 
-    ecs_entity_t old_scope = ecs_set_scope(world, parent);
-
     ecs_entity_t prefab = grid->prefab;
     params.variations_total = 0;
     params.variations_count = 0;
@@ -156,7 +167,7 @@ void generate_grid(
                     float xc = (float)x * params.x_spacing - params.x_half;
                     float yc = (float)y * params.y_spacing - params.y_half;
                     float zc = (float)z * params.z_spacing - params.z_half;
-                    generate_tile(world, grid, xc, yc, zc, &params);
+                    generate_tile(world, parent, grid, xc, yc, zc, &params);
                 }
             }
         }
@@ -164,32 +175,102 @@ void generate_grid(
         for (int32_t x = 0; x < params.x_count; x ++) {
             float xc = (float)x * params.x_spacing - params.x_half;
             float zc = grid->border.z / 2 + grid->border_offset.z;
-            generate_tile(world, grid, xc, 0, -zc, &params);
-            generate_tile(world, grid, xc, 0, zc, &params);
+            generate_tile(world, parent, grid, xc, 0, -zc, &params);
+            generate_tile(world, parent, grid, xc, 0, zc, &params);
         }
 
         for (int32_t x = 0; x < params.z_count; x ++) {
             float xc = grid->border.x / 2 + grid->border_offset.x;
             float zc = (float)x * params.z_spacing - params.z_half;
             ecs_entity_t inst;
-            inst = generate_tile(world, grid, xc, 0, zc, &params);
-            ecs_set(world, inst, EcsRotation3, {0, M_PI / 2, 0});
-            inst = generate_tile(world, grid, -xc, 0, zc, &params);
-            ecs_set(world, inst, EcsRotation3, {0, M_PI / 2, 0});
+            inst = generate_tile(world, parent, grid, xc, 0, zc, &params);
+            ecs_set(world, inst, EcsRotation3, {0, GLM_PI / 2, 0});
+            inst = generate_tile(world, parent, grid, -xc, 0, zc, &params);
+            ecs_set(world, inst, EcsRotation3, {0, GLM_PI / 2, 0});
         }
     }
-
-    ecs_set_scope(world, old_scope);
 }
 
 static
 void SetGrid(ecs_iter_t *it) {
-    EcsGrid *grid = ecs_field(it, EcsGrid, 1);
+    EcsGrid *grid = ecs_field(it, EcsGrid, 0);
 
     for (int i = 0; i < it->count; i ++) {
-        ecs_entity_t g = it->entities[0];
+        ecs_entity_t g = it->entities[i];
         ecs_delete_with(it->world, ecs_pair(EcsChildOf, g));
         generate_grid(it->world, g, &grid[i]);
+    }
+}
+
+static
+void ParticleEmit(ecs_iter_t *it) {
+    EcsParticleEmitter *e = ecs_field(it, EcsParticleEmitter, 0);
+    EcsBox *box = ecs_field(it, EcsBox, 1);
+
+    for (int i = 0; i < it->count; i ++) {
+        e->t += it->delta_time;
+        if (e->t > e->spawn_interval) {
+            e->t -= e->spawn_interval;
+
+            ecs_entity_t p = ecs_insert(it->world, 
+                {ecs_childof(it->entities[i])},
+                {ecs_isa(e->particle)},
+                ecs_value(EcsParticle, {
+                    .t = e->lifespan
+                }));
+
+            if (box) {
+                EcsPosition3 pos = {0, 0, 0};
+                pos.x = randf(box[i].width) - box[i].width / 2;
+                pos.y = randf(box[i].height) - box[i].height / 2;
+                pos.z = randf(box[i].depth) - box[i].depth / 2;
+                ecs_set_ptr(it->world, p, EcsPosition3, &pos);
+            }
+
+            ecs_set(it->world, p, EcsRotation3, { 0, randf(4 * 3.1415926), 0 });
+        }
+    }
+}
+
+static
+void ParticleProgress(ecs_iter_t *it) {
+    EcsParticle *p = ecs_field(it, EcsParticle, 0);
+    EcsParticleEmitter *e = ecs_field(it, EcsParticleEmitter, 1);
+    EcsBox *box = ecs_field(it, EcsBox, 2);
+    EcsRgb *color = ecs_field(it, EcsRgb, 3);
+    EcsVelocity3 *vel = ecs_field(it, EcsVelocity3, 4);
+
+    for (int i = 0; i < it->count; i ++) {
+        p[i].t -= it->delta_time;
+        if (p[i].t <= 0) {
+            ecs_delete(it->world, it->entities[i]);
+        }
+    }
+
+    if (box) {
+        for (int i = 0; i < it->count; i ++) {
+            box[i].width *= pow(e->size_decay, it->delta_time);
+            box[i].height *= pow(e->size_decay, it->delta_time);
+            box[i].depth *= pow(e->size_decay, it->delta_time);
+
+            if ((box[i].width + box[i].height + box[i].depth) < 0.1) {
+                ecs_delete(it->world, it->entities[i]);
+            }
+        }
+    }
+    if (color) {
+        for (int i = 0; i < it->count; i ++) {
+            color[i].r *= pow(e->color_decay, it->delta_time);
+            color[i].g *= pow(e->color_decay, it->delta_time);
+            color[i].b *= pow(e->color_decay, it->delta_time);
+        } 
+    }
+    if (vel) {
+        for (int i = 0; i < it->count; i ++) {
+            vel[i].x *= pow(e->velocity_decay, it->delta_time);
+            vel[i].y *= pow(e->velocity_decay, it->delta_time);
+            vel[i].z *= pow(e->velocity_decay, it->delta_time);
+        }
     }
 }
 
@@ -207,21 +288,38 @@ void FlecsGameImport(ecs_world_t *world) {
 
     ECS_TAG_DEFINE(world, EcsCameraController);
     ECS_META_COMPONENT(world, EcsCameraAutoMove);
-    ECS_META_COMPONENT(world, EcsWorldCellCoord);
     ECS_META_COMPONENT(world, EcsTimeOfDay);
     ECS_META_COMPONENT(world, ecs_grid_slot_t);
     ECS_META_COMPONENT(world, ecs_grid_coord_t);
     ECS_META_COMPONENT(world, EcsGrid);
+    ECS_META_COMPONENT(world, EcsParticleEmitter);
+    ECS_META_COMPONENT(world, EcsParticle);
+
+    ecs_add_id(world, ecs_id(EcsTimeOfDay), EcsSingleton);
 
     FlecsGameCameraControllerImport(world);
     FlecsGameLightControllerImport(world);
-    FlecsGameWorldCellsImport(world);
 
     ecs_set_hooks(world, EcsTimeOfDay, {
-        .ctor = ecs_default_ctor
+        .ctor = flecs_default_ctor
     });
 
     ECS_OBSERVER(world, SetGrid, EcsOnSet, Grid);
+
+    ecs_set_hooks(world, EcsParticleEmitter, {
+        .ctor = ecs_ctor(EcsParticleEmitter)
+    });
+
+    ECS_SYSTEM(world, ParticleEmit, EcsOnUpdate, 
+        ParticleEmitter,
+        ?flecs.components.geometry.Box);
+
+    ECS_SYSTEM(world, ParticleProgress, EcsOnUpdate, 
+        Particle, 
+        ParticleEmitter(up),
+        ?flecs.components.geometry.Box(self),
+        ?flecs.components.graphics.Rgb(self),
+        ?flecs.components.physics.Velocity3(self));
 }
 
 
@@ -264,8 +362,8 @@ void CameraControllerAddAngularVelocity(ecs_iter_t *it) {
 
 static
 void CameraControllerSyncPosition(ecs_iter_t *it) {
-    EcsCamera *camera = ecs_field(it, EcsCamera, 1);
-    EcsPosition3 *p = ecs_field(it, EcsPosition3, 2);
+    EcsCamera *camera = ecs_field(it, EcsCamera, 0);
+    EcsPosition3 *p = ecs_field(it, EcsPosition3, 1);
 
     for (int i = 0; i < it->count; i ++) {
         camera[i].position[0] = p[i].x;
@@ -276,9 +374,9 @@ void CameraControllerSyncPosition(ecs_iter_t *it) {
 
 static
 void CameraControllerSyncRotation(ecs_iter_t *it) {
-    EcsCamera *camera = ecs_field(it, EcsCamera, 1);
-    EcsPosition3 *p = ecs_field(it, EcsPosition3, 2);
-    EcsRotation3 *r = ecs_field(it, EcsRotation3, 3);
+    EcsCamera *camera = ecs_field(it, EcsCamera, 0);
+    EcsPosition3 *p = ecs_field(it, EcsPosition3, 1);
+    EcsRotation3 *r = ecs_field(it, EcsRotation3, 2);
 
     for (int i = 0; i < it->count; i ++) {
         camera[i].lookat[0] = p[i].x + sin(r[i].y) * cos(r[i].x);
@@ -289,8 +387,8 @@ void CameraControllerSyncRotation(ecs_iter_t *it) {
 
 static
 void CameraControllerSyncLookAt(ecs_iter_t *it) {
-    EcsCamera *camera = ecs_field(it, EcsCamera, 1);
-    EcsLookAt *lookat = ecs_field(it, EcsLookAt, 2);
+    EcsCamera *camera = ecs_field(it, EcsCamera, 0);
+    EcsLookAt *lookat = ecs_field(it, EcsLookAt, 1);
 
     for (int i = 0; i < it->count; i ++) {
         camera[i].lookat[0] = lookat[i].x;
@@ -301,10 +399,10 @@ void CameraControllerSyncLookAt(ecs_iter_t *it) {
 
 static
 void CameraControllerAccelerate(ecs_iter_t *it) {
-    EcsInput *input = ecs_field(it, EcsInput, 1);
-    EcsRotation3 *r = ecs_field(it, EcsRotation3, 2);
-    EcsVelocity3 *v = ecs_field(it, EcsVelocity3, 3);
-    EcsAngularVelocity *av = ecs_field(it, EcsAngularVelocity, 4);
+    EcsInput *input = ecs_field(it, EcsInput, 0);
+    EcsRotation3 *r = ecs_field(it, EcsRotation3, 1);
+    EcsVelocity3 *v = ecs_field(it, EcsVelocity3, 2);
+    EcsAngularVelocity *av = ecs_field(it, EcsAngularVelocity, 3);
 
     for (int i = 0; i < it->count; i ++) {
         float angle = r[i].y;
@@ -372,9 +470,9 @@ void camera_controller_decel(float *v_ptr, float a, float dt) {
 
 static
 void CameraControllerDecelerate(ecs_iter_t *it) {
-    EcsVelocity3 *v = ecs_field(it, EcsVelocity3, 1);
-    EcsAngularVelocity *av = ecs_field(it, EcsAngularVelocity, 2);
-    EcsRotation3 *r = ecs_field(it, EcsRotation3, 3);
+    EcsVelocity3 *v = ecs_field(it, EcsVelocity3, 0);
+    EcsAngularVelocity *av = ecs_field(it, EcsAngularVelocity, 1);
+    EcsRotation3 *r = ecs_field(it, EcsRotation3, 2);
 
     float dt = it->delta_time;
 
@@ -399,12 +497,12 @@ void CameraControllerDecelerate(ecs_iter_t *it) {
         camera_controller_decel(&av[i].x, CameraAngularDeceleration, dt);
         camera_controller_decel(&av[i].y, CameraAngularDeceleration, dt);
 
-        if (r[i].x > M_PI / 2.0) {
-            r[i].x = M_PI / 2.0 - 0.0001;
+        if (r[i].x > GLM_PI / 2.0) {
+            r[i].x = GLM_PI / 2.0 - 0.0001;
             av[i].x = 0;
         }
-        if (r[i].x < -M_PI / 2.0) {
-            r[i].x = -(M_PI / 2.0) + 0.0001;
+        if (r[i].x < -GLM_PI / 2.0) {
+            r[i].x = -(GLM_PI / 2.0) + 0.0001;
             av[i].x = 0;
         }
     }
@@ -412,8 +510,8 @@ void CameraControllerDecelerate(ecs_iter_t *it) {
 
 static
 void CameraAutoMove(ecs_iter_t *it) {
-    EcsVelocity3 *v = ecs_field(it, EcsVelocity3, 1);
-    EcsCameraAutoMove *m = ecs_field(it, EcsCameraAutoMove, 2);
+    EcsVelocity3 *v = ecs_field(it, EcsVelocity3, 0);
+    EcsCameraAutoMove *m = ecs_field(it, EcsCameraAutoMove, 1);
 
     float dt = it->delta_time;
 
@@ -429,27 +527,7 @@ void CameraAutoMove(ecs_iter_t *it) {
     }
 }
 
-void FlecsGameCameraControllerImport(ecs_world_t *world) {
-    ECS_SYSTEM(world, CameraControllerAddPosition, EcsOnLoad,
-        [none]   flecs.components.graphics.Camera,
-        [none]   CameraController,
-        [out]    !flecs.components.transform.Position3);
-
-    ECS_SYSTEM(world, CameraControllerAddRotation, EcsOnLoad,
-        [none]   flecs.components.graphics.Camera,
-        [none]   CameraController,
-        [out]    !flecs.components.transform.Rotation3);
-
-    ECS_SYSTEM(world, CameraControllerAddVelocity, EcsOnLoad,
-        [none]   flecs.components.graphics.Camera,
-        [none]   CameraController,
-        [out]    !flecs.components.physics.Velocity3);
-
-    ECS_SYSTEM(world, CameraControllerAddAngularVelocity, EcsOnLoad,
-        [none]   flecs.components.graphics.Camera,
-        [none]   CameraController,
-        [out]    !flecs.components.physics.AngularVelocity);
-
+void FlecsGameCameraControllerImport(ecs_world_t *world) {    
     ECS_SYSTEM(world, CameraControllerSyncPosition, EcsOnUpdate,
         [out]    flecs.components.graphics.Camera, 
         [in]     flecs.components.transform.Position3,
@@ -467,7 +545,7 @@ void FlecsGameCameraControllerImport(ecs_world_t *world) {
         [none]   CameraController);
 
     ECS_SYSTEM(world, CameraControllerAccelerate, EcsOnUpdate,
-        [in]     flecs.components.input.Input($),
+        [in]     flecs.components.input.Input,
         [in]     flecs.components.transform.Rotation3,
         [inout]  flecs.components.physics.Velocity3,
         [inout]  flecs.components.physics.AngularVelocity,
@@ -482,13 +560,18 @@ void FlecsGameCameraControllerImport(ecs_world_t *world) {
     ECS_SYSTEM(world, CameraAutoMove, EcsOnUpdate,
         [inout]  flecs.components.physics.Velocity3,
         [inout]  CameraAutoMove);
+
+    ecs_add_pair(world, ecs_id(EcsCameraController), EcsWith, ecs_id(EcsPosition3));
+    ecs_add_pair(world, ecs_id(EcsCameraController), EcsWith, ecs_id(EcsRotation3));
+    ecs_add_pair(world, ecs_id(EcsCameraController), EcsWith, ecs_id(EcsVelocity3));
+    ecs_add_pair(world, ecs_id(EcsCameraController), EcsWith, ecs_id(EcsAngularVelocity));
 }
 
 
 static
 void LightControllerSyncPosition(ecs_iter_t *it) {
-    EcsDirectionalLight *light = ecs_field(it, EcsDirectionalLight, 1);
-    EcsPosition3 *p = ecs_field(it, EcsPosition3, 2);
+    EcsDirectionalLight *light = ecs_field(it, EcsDirectionalLight, 0);
+    EcsPosition3 *p = ecs_field(it, EcsPosition3, 1);
 
     for (int i = 0; i < it->count; i ++) {
         light[i].position[0] = p[i].x;
@@ -499,9 +582,9 @@ void LightControllerSyncPosition(ecs_iter_t *it) {
 
 static
 void LightControllerSyncRotation(ecs_iter_t *it) {
-    EcsDirectionalLight *light = ecs_field(it, EcsDirectionalLight, 1);
-    EcsPosition3 *p = ecs_field(it, EcsPosition3, 2);
-    EcsRotation3 *r = ecs_field(it, EcsRotation3, 3);
+    EcsDirectionalLight *light = ecs_field(it, EcsDirectionalLight, 0);
+    EcsPosition3 *p = ecs_field(it, EcsPosition3, 1);
+    EcsRotation3 *r = ecs_field(it, EcsRotation3, 2);
 
     for (int i = 0; i < it->count; i ++) {
         light[i].direction[0] = p[i].x + sin(r[i].y) * cos(r[i].x);
@@ -512,8 +595,8 @@ void LightControllerSyncRotation(ecs_iter_t *it) {
 
 static
 void LightControllerSyncColor(ecs_iter_t *it) {
-    EcsDirectionalLight *light = ecs_field(it, EcsDirectionalLight, 1);
-    EcsRgb *color = ecs_field(it, EcsRgb, 2);
+    EcsDirectionalLight *light = ecs_field(it, EcsDirectionalLight, 0);
+    EcsRgb *color = ecs_field(it, EcsRgb, 1);
 
     for (int i = 0; i < it->count; i ++) {
         light[i].color[0] = color[i].r;
@@ -524,8 +607,8 @@ void LightControllerSyncColor(ecs_iter_t *it) {
 
 static
 void LightControllerSyncIntensity(ecs_iter_t *it) {
-    EcsDirectionalLight *light = ecs_field(it, EcsDirectionalLight, 1);
-    EcsLightIntensity *intensity = ecs_field(it, EcsLightIntensity, 2);
+    EcsDirectionalLight *light = ecs_field(it, EcsDirectionalLight, 0);
+    EcsLightIntensity *intensity = ecs_field(it, EcsLightIntensity, 1);
 
     for (int i = 0; i < it->count; i ++) {
         light[i].intensity = intensity[i].value;
@@ -534,13 +617,13 @@ void LightControllerSyncIntensity(ecs_iter_t *it) {
 
 static
 void TimeOfDayUpdate(ecs_iter_t *it) {
-    EcsTimeOfDay *tod = ecs_field(it, EcsTimeOfDay, 1);
-    tod->t += it->delta_time * tod->speed;
+    EcsTimeOfDay *tod = ecs_field(it, EcsTimeOfDay, 0);
+    tod->t += it->delta_system_time * tod->speed;
 }
 
 static
 float get_time_of_day(float t) {
-    return (t + 1.0) * M_PI;
+    return (t + 1.0) * GLM_PI;
 }
 
 static
@@ -550,10 +633,10 @@ float get_sun_height(float t) {
 
 static
 void LightControllerTimeOfDay(ecs_iter_t *it) {
-    EcsTimeOfDay *tod = ecs_field(it, EcsTimeOfDay, 1);
-    EcsRotation3 *r = ecs_field(it, EcsRotation3, 2);
-    EcsRgb *color = ecs_field(it, EcsRgb, 3);
-    EcsLightIntensity *light_intensity = ecs_field(it, EcsLightIntensity, 4);
+    EcsTimeOfDay *tod = ecs_field(it, EcsTimeOfDay, 0);
+    EcsRotation3 *r = ecs_field(it, EcsRotation3, 1);
+    EcsRgb *color = ecs_field(it, EcsRgb, 2);
+    EcsLightIntensity *light_intensity = ecs_field(it, EcsLightIntensity, 3);
 
     static vec3 day = {0.8, 0.8, 0.75};
     static vec3 twilight = {1.0, 0.1, 0.01};
@@ -572,8 +655,7 @@ void LightControllerTimeOfDay(ecs_iter_t *it) {
             glm_vec3_copy(day, sun_color);
         }
 
-        /* increase just before sunrise/after sunset*/
-        float intensity = t_sin + 0.07;
+        float intensity = t_sin;
         if (intensity < 0) {
             intensity = 0;
         }
@@ -587,8 +669,8 @@ void LightControllerTimeOfDay(ecs_iter_t *it) {
 
 static
 void AmbientLightControllerTimeOfDay(ecs_iter_t *it) {
-    EcsTimeOfDay *tod = ecs_field(it, EcsTimeOfDay, 1);
-    EcsCanvas *canvas = ecs_field(it, EcsCanvas, 2);
+    EcsTimeOfDay *tod = ecs_field(it, EcsTimeOfDay, 0);
+    EcsCanvas *canvas = ecs_field(it, EcsCanvas, 1);
 
     static vec3 ambient_day = {0.03, 0.06, 0.09};
     static vec3 ambient_night = {0.001, 0.008, 0.016};
@@ -630,271 +712,27 @@ void FlecsGameLightControllerImport(ecs_world_t *world) {
         [in]     flecs.components.graphics.Rgb);
 
     ECS_SYSTEM(world, TimeOfDayUpdate, EcsOnUpdate,
-        [inout]   TimeOfDay($));
+        [inout]   TimeOfDay);
 
     ECS_SYSTEM(world, LightControllerTimeOfDay, EcsOnUpdate,
-        [in]      TimeOfDay($), 
+        [in]      TimeOfDay, 
         [out]     flecs.components.transform.Rotation3,
         [out]     flecs.components.graphics.Rgb,
         [out]     flecs.components.graphics.LightIntensity,
         [none]    flecs.components.graphics.Sun);
 
     ECS_SYSTEM(world, AmbientLightControllerTimeOfDay, EcsOnUpdate,
-        [in]      TimeOfDay($), 
+        [in]      TimeOfDay, 
         [out]     flecs.components.gui.Canvas);
 
     ecs_add_pair(world, EcsSun, EcsWith, ecs_id(EcsRotation3));
     ecs_add_pair(world, EcsSun, EcsWith, ecs_id(EcsDirectionalLight));
     ecs_add_pair(world, EcsSun, EcsWith, ecs_id(EcsRgb));
     ecs_add_pair(world, EcsSun, EcsWith, ecs_id(EcsLightIntensity));
-}
-
-
-ECS_DECLARE(EcsWorldCell);
-ECS_DECLARE(EcsWorldCellRoot);
-ECS_COMPONENT_DECLARE(WorldCells);
-ECS_COMPONENT_DECLARE(WorldCellCache);
-
-typedef struct ecs_world_quadrant_t {
-    ecs_map_t cells;
-} ecs_world_quadrant_t;
-
-typedef struct WorldCells {
-    ecs_world_quadrant_t quadrants[4];
-} WorldCells;
-
-typedef struct WorldCellCache {
-    uint64_t cell_id;
-    uint64_t old_cell_id;
-    int8_t quadrant;
-    int8_t old_quadrant;
-} WorldCellCache;
-
-static
-void flecs_game_get_cell_id(
-    WorldCellCache *cache,
-    float xf, 
-    float yf)
-{
-    int32_t x = xf;
-    int64_t y = yf;
-
-    uint8_t left = x < 0;
-    uint8_t bottom = y < 0;
-
-    x *= 1 - (2 * left);
-    y *= 1 - (2 * bottom);
-
-    x = x >> FLECS_GAME_WORLD_CELL_SHIFT;
-    y = y >> FLECS_GAME_WORLD_CELL_SHIFT;
-
-    cache->quadrant = left + bottom * 2;
-    cache->cell_id = x + (y << 32);
-}
-
-static
-ecs_entity_t flecs_game_get_cell(
-    ecs_world_t *world,
-    WorldCells *wcells,
-    const WorldCellCache *wcache)
-{
-    int8_t quadrant = wcache->quadrant;
-    uint64_t cell_id = wcache->cell_id;
-    ecs_entity_t *cell_ptr = ecs_map_ensure(
-        &wcells->quadrants[quadrant].cells, cell_id);
-    ecs_entity_t cell = *cell_ptr;
-    if (!cell) {
-        cell = *cell_ptr = ecs_new(world, EcsWorldCell);
-        ecs_add_pair(world, cell, EcsChildOf, EcsWorldCellRoot);
-
-        // Decode cell coordinates from spatial hash
-        int32_t left = (int32_t)cell_id;
-        int32_t bottom = (int32_t)(cell_id >> 32);
-        int32_t half_size = (1 << FLECS_GAME_WORLD_CELL_SHIFT) / 2;
-        bottom = bottom << FLECS_GAME_WORLD_CELL_SHIFT;
-        left = left << FLECS_GAME_WORLD_CELL_SHIFT;
-        int32_t x = left + half_size;
-        int32_t y = bottom + half_size;
-        if (wcache->quadrant & 1) {
-            x *= -1;
-        }
-        if (wcache->quadrant & 2) {
-            y *= -1;
-        }
-
-        ecs_set(world, cell, EcsWorldCellCoord, {
-            .x = x,
-            .y = y,
-            .size = 1 << FLECS_GAME_WORLD_CELL_SHIFT
-        });
-    }
-    return cell;
-}
-
-static
-void AddWorldCellCache(ecs_iter_t *it) {
-    ecs_world_t *world = it->world;
-
-    for (int i = 0; i < it->count; i ++) {
-        ecs_set(world, it->entities[i], WorldCellCache, { 
-            .cell_id = 0, .old_cell_id = -1
-        });
-    }    
-}
-
-static
-void FindWorldCell(ecs_iter_t *it) {
-    while (ecs_query_next_table(it)) {
-        if (!ecs_query_changed(NULL, it)) {
-            continue;
-        }
-
-        ecs_query_populate(it, false);
-
-        EcsPosition3 *pos = ecs_field(it, EcsPosition3, 1);
-        WorldCellCache *wcache = ecs_field(it, WorldCellCache, 2);
-
-        for (int i = 0; i < it->count; i ++) {
-            flecs_game_get_cell_id(&wcache[i], pos[i].x, pos[i].z);
-        }
-    }
-}
-
-static
-void SetWorldCell(ecs_iter_t *it) {
-    while (ecs_query_next_table(it)) {
-        if (!ecs_query_changed(NULL, it)) {
-            continue;
-        }
-
-        ecs_query_populate(it, false);
-
-        ecs_world_t *world = it->world;
-        WorldCellCache *wcache = ecs_field(it, WorldCellCache, 1);
-        WorldCells *wcells = ecs_field(it, WorldCells, 2);
-
-        for (int i = 0; i < it->count; i ++) {
-            WorldCellCache *cur = &wcache[i];
-
-            if (cur->cell_id != cur->old_cell_id || cur->quadrant != cur->old_quadrant) {
-                ecs_entity_t cell = flecs_game_get_cell(world, wcells, cur);
-                ecs_add_pair(world, it->entities[i], ecs_id(EcsWorldCell), cell);
-            }
-        }
-    }
-}
-
-static
-void ResetWorldCellCache(ecs_iter_t *it) {
-    while (ecs_query_next_table(it)) {
-        if (!ecs_query_changed(NULL, it)) {
-            continue;
-        }
-
-        ecs_query_populate(it, false);
-
-        WorldCellCache *wcache = ecs_field(it, WorldCellCache, 1);
-        bool changed = false;
-
-        for (int i = 0; i < it->count; i ++) {
-            WorldCellCache *cur = &wcache[i];
-            if (cur->old_cell_id != cur->cell_id || cur->old_quadrant != cur->quadrant) {
-                cur->old_cell_id = cur->cell_id;
-                cur->old_quadrant = cur->quadrant;
-                changed = true;
-            }
-        }
-
-        if (!changed) {
-            ecs_query_skip(it);
-        }
-    }
-}
-
-void FlecsGameWorldCellsImport(ecs_world_t *world) {
-    ECS_COMPONENT_DEFINE(world, WorldCellCache);
-    ECS_COMPONENT_DEFINE(world, WorldCells);
-    ECS_ENTITY_DEFINE(world, EcsWorldCell, Tag, Exclusive);
-
-    ecs_set_hooks(world, WorldCells, {
-        .ctor = ecs_default_ctor
-    });
-
-    EcsWorldCellRoot = ecs_entity(world, {
-        .name = "::game.worldcells",
-        .root_sep = "::"
-    });
-
-    ECS_SYSTEM(world, AddWorldCellCache, EcsOnLoad,
-        [none] flecs.components.transform.Position3(self),
-        [out]  !flecs.game.WorldCellCache(self),
-        [out]  !flecs.game.WorldCell(self),
-        [none] !flecs.components.transform.Position3(up(ChildOf)),
-        [none] !(Target, ChildOf));
 
     ecs_system(world, {
-        .entity = ecs_entity(world, {
-            .name = "FindWorldCell",
-            .add = { ecs_dependson(EcsOnValidate) }
-        }),
-        .query = {
-            .filter.terms = {{
-                .id = ecs_id(EcsPosition3),
-                .inout = EcsIn,
-                .src.flags = EcsSelf
-            }, {
-                .id = ecs_id(WorldCellCache),
-                .inout = EcsOut,
-                .src.flags = EcsSelf
-            }}
-        },
-        .run = FindWorldCell
+        .entity = ecs_id(TimeOfDayUpdate),
+        .interval = 1.0
     });
-
-    ecs_system(world, {
-        .entity = ecs_entity(world, {
-            .name = "SetWorldCell",
-            .add = { ecs_dependson(EcsOnValidate) }
-        }),
-        .query = {
-            .filter.terms = {{
-                .id = ecs_id(WorldCellCache),
-                .inout = EcsIn,
-                .src.flags = EcsSelf
-            }, {
-                .id = ecs_id(WorldCells),
-                .inout = EcsIn,
-                .src.flags = EcsSelf,
-                .src.id = ecs_id(WorldCells)
-            }, {
-                .id = ecs_pair(EcsWorldCell, EcsWildcard),
-                .inout = EcsOut,
-                .src.id = 0,
-                .src.flags = EcsIsEntity
-            }}
-        },
-        .run = SetWorldCell
-    });
-
-    ecs_system(world, {
-        .entity = ecs_entity(world, {
-            .name = "ResetWorldCellCache",
-            .add = { ecs_dependson(EcsOnValidate) }
-        }),
-        .query = {
-            .filter.terms = {{
-                .id = ecs_id(WorldCellCache),
-                .inout = EcsInOut,
-                .src.flags = EcsSelf
-            }}
-        },
-        .run = ResetWorldCellCache
-    });
-
-    WorldCells *wcells = ecs_singleton_get_mut(world, WorldCells);
-    ecs_map_init(&wcells->quadrants[0].cells, NULL);
-    ecs_map_init(&wcells->quadrants[1].cells, NULL);
-    ecs_map_init(&wcells->quadrants[2].cells, NULL);
-    ecs_map_init(&wcells->quadrants[3].cells, NULL);
 }
 
